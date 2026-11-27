@@ -1,6 +1,6 @@
 # DrVeda storefront
 
-A Next.js App Router storefront with a responsive DrVeda visual system, Supabase-backed catalogue and admin, product image management, cart, COD checkout, and direct UPI/QR payments.
+A Next.js App Router storefront with a responsive DrVeda visual system, Supabase-backed catalogue and admin, product image management, cart, and direct UPI/QR payments.
 
 ## What is included
 
@@ -8,7 +8,7 @@ A Next.js App Router storefront with a responsive DrVeda visual system, Supabase
 - `/admin` for Supabase-authenticated admins: product CRUD, partial draft saving, one to four independently priced pack options, product copy and reviews, inventory, visibility, featured/bestseller flags, and image upload/replace/delete/reorder.
 - Catalogue seed rows for the distinct products identifiable in the supplied screenshots. Unknown prices, formulas, claims, specifications, and photos are deliberately not invented; seeded products remain unpublished drafts.
 - Supabase PostgreSQL migration with product/image/order tables, RLS, a public image bucket, price-validated order placement, and admin activity logging.
-- Cash on Delivery adds a ₹500 charge. Direct UPI checkout displays the merchant UPI ID and QR and provides a PhonePe-compatible UPI intent; these payments remain pending until manually reconciled.
+- Direct UPI checkout displays an order-specific QR code and UPI intents for PhonePe, Paytm, and other apps. These payments remain pending until verified.
 - Order tracking requires both the order number and checkout phone. Contact messages open the customer's configured email app; returns/exchanges and legal policy pages clearly ask customers to contact support because approved policy text and request-processing rules were not supplied.
 
 The homepage now uses the supplied brand's public Shopify campaign, product, review, creator, dermatologist, blog, and retailer image assets. Product names, live prices, inventory, and purchase eligibility still come from Supabase; the external image map is only a display fallback until product photography is uploaded to Supabase Storage. Product images are optional for publishing.
@@ -49,12 +49,12 @@ Requirements: Node.js 20.9+, npm, and a Supabase project.
 
 The storefront intentionally shows no seeded drafts to customers. In `/admin`, incomplete product details can be saved as drafts; publishing requires a product name, selling price, and at least one priced pack option. Descriptions, other product details, and images are optional. Switch off “Keep as draft” and enable storefront visibility to publish. The variants migration hides any previously published product until its pack pricing is configured. Variant prices and pack sizes are validated server-side at checkout. Inventory is not checked or decremented; manually manage stock and expect orders to exceed available inventory.
 
-## Direct UPI and COD
+## Direct UPI payments
 
-- COD adds a ₹500 surcharge to the order total.
-- Direct UPI uses the configured merchant UPI ID and QR. The PhonePe/UPI-app intent includes the server-calculated order amount. UPI orders remain payment-pending until the merchant manually reconciles the transfer; the checkout does not claim an unverified transfer was paid.
+- Direct UPI uses `MERCHANT_UPI_ID` from `src/lib/payment.ts`. The QR code and app links include the server-calculated order amount and order reference.
+- Direct UPI orders remain payment-pending until the transfer is verified. Opening a UPI app or pressing the payment confirmation button never marks an order paid; reconcile transfers with the merchant payment account before updating order status.
 - `/api/checkout/order` obtains prices from Supabase; it never trusts browser-supplied prices.
-- Apply all Supabase migrations before accepting COD or direct UPI orders. The latest migration leaves inventory unchanged and keeps unverified direct UPI orders pending.
+- Apply all Supabase migrations, including the latest UPI checkout migration, before accepting orders. Checkout tokens prevent duplicate orders on request retries. Inventory is not decremented.
 
 ## Free-subdomain deployment
 
@@ -63,7 +63,7 @@ Netlify supports Next.js deployments and provides a `*.netlify.app` URL on its f
 1. Push this source to a Git provider and import it into Netlify, or use the Netlify CLI.
 2. Use the repository root as the base directory. Netlify detects the Next.js build; use `npm run build` if it asks for a build command.
 3. Add the environment variables from `.env.example` in Netlify site settings. Store `SUPABASE_SERVICE_ROLE_KEY` and `RAZORPAY_KEY_SECRET` as encrypted server-side variables, never as public variables.
-4. Set `NEXT_PUBLIC_SITE_URL` to the assigned `https://<site>.netlify.app` URL, deploy, and test COD and direct UPI checkout.
+4. Set `NEXT_PUBLIC_SITE_URL` to the assigned `https://<site>.netlify.app` URL, deploy, and test direct UPI checkout.
 5. Configure Supabase Auth redirect URLs for the deployed domain if auth redirects are enabled. Keep the image bucket public only for product display; writes/deletes remain admin-only through storage RLS.
 6. Configure operational order notifications and a process for manually reconciling UPI transfers before taking live orders.
 

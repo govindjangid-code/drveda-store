@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { createSupabaseAdminClient, errorResponse, statusForError } from "@/lib/server";
-import { COD_SURCHARGE_RUPEES } from "@/lib/payment";
 
 const requestSchema = z.object({
-  method: z.enum(["cod", "upi"]),
+  method: z.literal("upi"),
+  checkout_token: z.string().uuid(),
   customer: z.object({
     name: z.string().trim().min(2).max(120),
     email: z.string().trim().email().max(254),
@@ -56,7 +56,7 @@ export async function POST(request: Request) {
       };
     });
     const subtotal = Math.round(lineItems.reduce((sum, item) => sum + item.unit_price * item.quantity, 0) * 100) / 100;
-    const total = subtotal + (body.method === "cod" ? COD_SURCHARGE_RUPEES : 0);
+    const total = subtotal;
     if (!Number.isSafeInteger(Math.round(total * 100))) throw new Error("Order total is invalid.");
 
     const { data, error: orderError } = await supabase.rpc("place_order", {
@@ -69,9 +69,16 @@ export async function POST(request: Request) {
       p_razorpay_order_id: null,
       p_items: lineItems,
       p_total_amount: total,
+      p_checkout_token: body.checkout_token,
     });
-    if (orderError) return errorResponse(orderError, 409);
-    return Response.json({ order: data, total });
+    if (orderError?.code === "PGRST202") {
+      return Response.json({ error: "Checkout setup is incomplete. Apply the latest Supabase migration, then try again." }, { status: 503 });
+    }
+    if (orderError?.code === "P0001") {
+      return Response.json({ error: orderError.message }, { status: 409 });
+    }
+    if (orderError) return errorResponse(new Error("Your order could not be created. Please try again."), 500);
+    return Response.json({ order: { order_number: data.order_number, payment_status: data.payment_status }, total });
   } catch (error) {
     return errorResponse(error, statusForError(error));
   }

@@ -1,2 +1,1 @@
 export const MERCHANT_UPI_ID = "BHARATPE2B0M0T8P6H33600@unitype";
-export const COD_SURCHARGE_RUPEES = 500;

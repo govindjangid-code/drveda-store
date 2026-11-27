@@ -1,19 +1,33 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, ChevronLeft, ChevronRight, Heart, Menu, Minus, Play, Plus, Search, ShoppingBag, UserRound, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, Check, ChevronLeft, ChevronRight, Copy, Heart, Menu, Minus, Play, Plus, Search, ShoppingBag, Smartphone, UserRound, Volume2, VolumeX, X } from "lucide-react";
+import QRCode from "qrcode";
 import ProductArt from "@/components/ProductArt";
 import { brandAssets, homepageProductOrder } from "@/data/brandAssets";
 import { fallbackProducts } from "@/data/catalog";
 import { createSupabaseBrowserClient } from "@/lib/supabase";
 import { CartLine, formatRupees, isPurchasable, isUuid, Product } from "@/lib/types";
-import { COD_SURCHARGE_RUPEES, MERCHANT_UPI_ID } from "@/lib/payment";
+import { MERCHANT_UPI_ID } from "@/lib/payment";
 
 type CheckoutDetails = {
   name: string; email: string; phone: string; address: string; city: string; state: string; pincode: string;
 };
 
 const emptyDetails: CheckoutDetails = { name: "", email: "", phone: "", address: "", city: "", state: "", pincode: "" };
+const formatPaymentAmount = (amount: number) =>
+  new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(amount);
+
+function createCheckoutToken() {
+  if (!globalThis.crypto?.getRandomValues) {
+    throw new Error("Secure checkout is unavailable in this browser. Please update your browser and try again.");
+  }
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 function imageUrl(product: Product, supabase: ReturnType<typeof createSupabaseBrowserClient>) {
   const first = product.product_images?.[0];
@@ -80,14 +94,34 @@ export default function Storefront() {
   const [brandVideoMuted, setBrandVideoMuted] = useState(true);
   const [query, setQuery] = useState("");
   const [details, setDetails] = useState(emptyDetails);
-  const [method, setMethod] = useState<"cod" | "upi">("cod");
+  const [checkoutStage, setCheckoutStage] = useState<"details" | "payment">("details");
   const [upiPayment, setUpiPayment] = useState<{ orderNumber: string; total: number; paymentLink: string } | null>(null);
+  const [qrCode, setQrCode] = useState("");
+  const [upiCopied, setUpiCopied] = useState(false);
+  const [paymentNotice, setPaymentNotice] = useState("");
+  const [paymentStatus, setPaymentStatus] = useState<"pending" | "paid" | "failed">("pending");
+  const [checkingPayment, setCheckingPayment] = useState(false);
   const [loading, setLoading] = useState(true);
   const [cartLoaded, setCartLoaded] = useState(false);
   const [placingOrder, setPlacingOrder] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const brandVideoRef = useRef<HTMLVideoElement>(null);
+  const checkoutTokenRef = useRef<{ cartKey: string; token: string } | null>(null);
+
+  useEffect(() => {
+    if (!upiPayment) {
+      setQrCode("");
+      return;
+    }
+    let active = true;
+    QRCode.toDataURL(upiPayment.paymentLink, { width: 280, margin: 1, errorCorrectionLevel: "M" })
+      .then((dataUrl) => { if (active) setQrCode(dataUrl); })
+      .catch((reason: unknown) => {
+        if (active) setError(reason instanceof Error ? `Could not generate the payment QR code: ${reason.message}` : "Could not generate the payment QR code.");
+      });
+    return () => { active = false; };
+  }, [upiPayment]);
 
   useEffect(() => {
     const stored = localStorage.getItem("drveda-cart");
@@ -254,27 +288,98 @@ export default function Storefront() {
     }
     setPlacingOrder(true);
     try {
+      const cartKey = JSON.stringify(cart.map(({ product, variant, quantity }) => ({
+        product_id: product.id,
+        variant_id: variant.id,
+        quantity,
+      })).sort((left, right) => left.product_id.localeCompare(right.product_id) || left.variant_id.localeCompare(right.variant_id)));
+      if (!checkoutTokenRef.current || checkoutTokenRef.current.cartKey !== cartKey) {
+        const savedAttempt = sessionStorage.getItem("drveda-checkout-attempt");
+        if (savedAttempt) {
+          try {
+            const parsed = JSON.parse(savedAttempt) as { cartKey?: string; token?: string };
+            if (parsed.cartKey === cartKey && parsed.token && isUuid(parsed.token)) {
+              checkoutTokenRef.current = { cartKey, token: parsed.token };
+            }
+          } catch { sessionStorage.removeItem("drveda-checkout-attempt"); }
+        }
+        if (!checkoutTokenRef.current || checkoutTokenRef.current.cartKey !== cartKey) {
+          checkoutTokenRef.current = { cartKey, token: createCheckoutToken() };
+        }
+        sessionStorage.setItem("drveda-checkout-attempt", JSON.stringify(checkoutTokenRef.current));
+      }
       const response = await fetch("/api/checkout/order", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ method, customer: details, items: cart.map(({ product, variant, quantity }) => ({ product_id: product.id, variant_id: variant.id, quantity })) }),
+        body: JSON.stringify({
+          method: "upi",
+          checkout_token: checkoutTokenRef.current.token,
+          customer: details,
+          items: cart.map(({ product, variant, quantity }) => ({ product_id: product.id, variant_id: variant.id, quantity })),
+        }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Could not create your order.");
-      if (method === "cod") {
-        setNotice(`Order ${result.order.order_number} placed. We’ll confirm it shortly.`);
-        setCart([]); setCheckoutOpen(false); setCartOpen(false); return;
-      }
-      if (method === "upi") {
-        const orderNumber = result.order.order_number as string;
-        const total = Number(result.total);
-        const paymentLink = `upi://pay?pa=${encodeURIComponent(MERCHANT_UPI_ID)}&pn=${encodeURIComponent("DrVeda")}&am=${encodeURIComponent(total.toFixed(2))}&cu=INR&tn=${encodeURIComponent(`DrVeda order ${orderNumber}`)}`;
-        setUpiPayment({ orderNumber, total, paymentLink });
-        setNotice(`Order ${orderNumber} placed. UPI payment is awaiting verification.`);
-        setCart([]);
-        return;
-      }
+      const orderNumber = result.order.order_number as string;
+      const total = Number(result.total);
+      const paymentParams = new URLSearchParams({
+        pa: MERCHANT_UPI_ID,
+        pn: "DrVeda",
+        am: total.toFixed(2),
+        cu: "INR",
+        tn: `DrVeda order ${orderNumber}`,
+        tr: orderNumber,
+      });
+      setUpiPayment({ orderNumber, total, paymentLink: `upi://pay?${paymentParams.toString()}` });
+      setCheckoutStage("payment");
+      setPaymentNotice("");
+      setPaymentStatus("pending");
+      setCart([]);
+      sessionStorage.removeItem("drveda-checkout-attempt");
+      checkoutTokenRef.current = null;
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Something went wrong."); }
     finally { setPlacingOrder(false); }
+  }
+
+  const openCheckout = () => {
+    setCheckoutStage("details");
+    setUpiPayment(null);
+    setPaymentNotice("");
+    setPaymentStatus("pending");
+    setError("");
+    setCheckoutOpen(true);
+  };
+
+  const openUpiApp = (app: "phonepe" | "paytm" | "other") => {
+    if (!upiPayment) return "#";
+    const queryString = upiPayment.paymentLink.slice("upi://pay?".length);
+    if (app === "phonepe") return `phonepe://pay?${queryString}`;
+    if (app === "paytm") return `paytmmp://pay?${queryString}`;
+    return upiPayment.paymentLink;
+  };
+
+  async function checkPaymentStatus() {
+    if (!upiPayment) return;
+    setCheckingPayment(true);
+    setError("");
+    try {
+      const response = await fetch(`/api/orders/track?order=${encodeURIComponent(upiPayment.orderNumber)}&phone=${encodeURIComponent(details.phone)}`);
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not check the payment status.");
+      const status = result.order.payment_status;
+      if (status !== "paid" && status !== "failed" && status !== "pending") {
+        throw new Error("The order returned an unexpected payment status.");
+      }
+      setPaymentStatus(status);
+      setPaymentNotice(status === "paid"
+        ? "Payment successful. Your transfer has been verified."
+        : status === "failed"
+          ? "Payment failed. Please contact DrVeda support if money was deducted."
+          : `Order ${upiPayment.orderNumber} is still pending. Payment is marked successful only after transfer verification.`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not check the payment status.");
+    } finally {
+      setCheckingPayment(false);
+    }
   }
 
   const productShelf = (title: string, list: Product[], id: string) => (
@@ -378,8 +483,72 @@ export default function Storefront() {
         <div className="copyright">Copyright © {new Date().getFullYear()} DrVeda All Rights Reserved.</div>
       </footer>
 
-      {cartOpen && <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setCartOpen(false); }}><aside className="cart-drawer"><div className="drawer-heading"><h2>Your bag <span>({itemCount})</span></h2><button className="icon-btn" onClick={() => setCartOpen(false)} aria-label="Close bag"><X /></button></div>{cart.length === 0 ? <div className="cart-empty"><ShoppingBag size={42} /><h3>Your bag is taking a little break.</h3><p>Come back when something feels right.</p><button className="button-primary" onClick={() => setCartOpen(false)}>CONTINUE EXPLORING</button></div> : <>      <div className="cart-items">{cart.map(({ product, variant, quantity }) => <article className="cart-item" key={`${product.id}-${variant.id}`}><div className="cart-thumb"><ProductArt product={product} /></div><div className="cart-item-info"><h3>{product.name}</h3><small>{variant.label}</small><strong>{formatRupees(variant.selling_price * quantity)}</strong><div className="quantity"><button aria-label="Decrease quantity" onClick={() => changeQuantity(product.id, variant.id, -1)}><Minus size={13} /></button><span>{quantity}</span><button aria-label="Increase quantity" disabled={quantity >= 20} onClick={() => changeQuantity(product.id, variant.id, 1)}><Plus size={13} /></button></div></div><button className="remove-link" onClick={() => setCart(cart.filter((line) => line.product.id !== product.id || line.variant.id !== variant.id))}>Remove</button></article>)}</div><div className="cart-summary"><div><span>Subtotal</span><strong>{formatRupees(cartTotal)}</strong></div><p>Shipping and any applicable charges are confirmed at checkout.</p><button className="button-primary full-width" onClick={() => { setCartOpen(false); setUpiPayment(null); setCheckoutOpen(true); setError(""); }}>CONTINUE TO CHECKOUT <ArrowRight size={16} /></button></div></>}</aside></div>}
-      {checkoutOpen && <div className="overlay checkout-overlay"><section className="checkout-modal"><div className="drawer-heading"><div><p className="eyebrow">ALMOST YOURS</p><h2>{upiPayment ? "Complete UPI payment" : "Checkout"}</h2></div><button className="icon-btn" onClick={() => setCheckoutOpen(false)} aria-label="Close checkout"><X /></button></div>{upiPayment ? <div className="upi-payment-panel"><p>Order <strong>{upiPayment.orderNumber}</strong> · {formatRupees(upiPayment.total)}</p><img src="/images/bharatpe-upi-qr.png" alt="BharatPe merchant UPI QR code" /><p className="upi-id">{MERCHANT_UPI_ID}</p><a className="button-primary full-width" href={upiPayment.paymentLink}>PAY {formatRupees(upiPayment.total)} USING PHONEPE / UPI APP <ArrowRight size={16} /></a><p className="checkout-legal">Order placed. Payment will remain pending until it is verified. Scan the QR from another device or use the UPI app button.</p><button className="button-light full-width" type="button" onClick={() => setCheckoutOpen(false)}>DONE</button></div> : <form onSubmit={submitOrder}><div className="checkout-fields">{(["name", "email", "phone", "address", "city", "state", "pincode"] as const).map((key) => <label key={key} className={key === "address" ? "wide-field" : ""}>{key === "pincode" ? "PINCODE" : key.toUpperCase()}<input required value={details[key]} onChange={(e) => setDetails({ ...details, [key]: e.target.value })} type={key === "email" ? "email" : key === "phone" || key === "pincode" ? "tel" : "text"} maxLength={key === "phone" ? 10 : undefined} /></label>)}</div><div className="payment-choices"><p className="eyebrow">HOW WOULD YOU LIKE TO PAY?</p>{([["cod", "Cash on Delivery"], ["upi", "UPI / PhonePe"]] as const).map(([value, label]) => <label className="payment-choice" key={value}><input type="radio" name="payment" checked={method === value} onChange={() => setMethod(value)} />{label}{value === "cod" ? <small>₹{COD_SURCHARGE_RUPEES} extra COD charge</small> : <small>Pay directly to the UPI ID or scan the QR</small>}</label>)}</div>{method === "upi" && <div className="upi-payment-preview"><img src="/images/bharatpe-upi-qr.png" alt="BharatPe merchant UPI QR code" /><div><strong>Pay to DrVeda using PhonePe or any UPI app</strong><span>UPI ID: {MERCHANT_UPI_ID}</span><small>Order total: {formatRupees(cartTotal)}</small></div></div>}{error && <p className="form-error">{error}</p>}<div className="checkout-total"><div><span>Subtotal</span><strong>{formatRupees(cartTotal)}</strong></div>{method === "cod" && <div className="checkout-surcharge"><span>COD charge</span><strong>{formatRupees(COD_SURCHARGE_RUPEES)}</strong></div>}<div className="checkout-grand-total"><span>Order total</span><strong>{formatRupees(cartTotal + (method === "cod" ? COD_SURCHARGE_RUPEES : 0))}</strong></div></div><button className="button-primary full-width" type="submit" disabled={placingOrder}>{placingOrder ? "PLEASE WAIT…" : method === "cod" ? "PLACE COD ORDER" : "CREATE ORDER & CONTINUE TO PAYMENT"} <ArrowRight size={16} /></button><p className="checkout-legal">Your final order total is recalculated from live product prices before confirmation. COD includes an extra ₹{COD_SURCHARGE_RUPEES} charge.</p></form>}</section></div>}
+      {cartOpen && <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setCartOpen(false); }}><aside className="cart-drawer"><div className="drawer-heading"><h2>Your bag <span>({itemCount})</span></h2><button className="icon-btn" onClick={() => setCartOpen(false)} aria-label="Close bag"><X /></button></div>{cart.length === 0 ? <div className="cart-empty"><ShoppingBag size={42} /><h3>Your bag is taking a little break.</h3><p>Come back when something feels right.</p><button className="button-primary" onClick={() => setCartOpen(false)}>CONTINUE EXPLORING</button></div> : <>      <div className="cart-items">{cart.map(({ product, variant, quantity }) => <article className="cart-item" key={`${product.id}-${variant.id}`}><div className="cart-thumb"><ProductArt product={product} /></div><div className="cart-item-info"><h3>{product.name}</h3><small>{variant.label}</small><strong>{formatRupees(variant.selling_price * quantity)}</strong><div className="quantity"><button aria-label="Decrease quantity" onClick={() => changeQuantity(product.id, variant.id, -1)}><Minus size={13} /></button><span>{quantity}</span><button aria-label="Increase quantity" disabled={quantity >= 20} onClick={() => changeQuantity(product.id, variant.id, 1)}><Plus size={13} /></button></div></div><button className="remove-link" onClick={() => setCart(cart.filter((line) => line.product.id !== product.id || line.variant.id !== variant.id))}>Remove</button></article>)}</div><div className="cart-summary"><div><span>Subtotal</span><strong>{formatRupees(cartTotal)}</strong></div><p>Shipping and any applicable charges are confirmed at checkout.</p><button className="button-primary full-width" onClick={() => { setCartOpen(false); openCheckout(); }}>CONTINUE TO CHECKOUT <ArrowRight size={16} /></button></div></>}</aside></div>}
+      {checkoutOpen && <div className="overlay checkout-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget && !placingOrder) setCheckoutOpen(false); }}>
+        <section className="checkout-modal payment-modal" role="dialog" aria-modal="true" aria-labelledby="checkout-title">
+          <div className="payment-heading">
+            <div><p className="eyebrow">DRVEDA SECURE CHECKOUT</p><h2 id="checkout-title">{checkoutStage === "payment" ? "Complete your payment" : "Delivery details"}</h2></div>
+            <button className="icon-btn" onClick={() => setCheckoutOpen(false)} aria-label="Close checkout"><X size={19} /></button>
+          </div>
+          {error && <p className="form-error payment-error">{error}</p>}
+          {checkoutStage === "details" && <form className="checkout-shipping-form" onSubmit={submitOrder}>
+            <p className="shipping-intro">Add your delivery details to create a secure order reference and prepare your UPI payment.</p>
+            <div className="checkout-fields">
+              {(["name", "email", "phone", "address", "city", "state", "pincode"] as const).map((key) => <label key={key} className={key === "address" ? "wide-field" : ""}>{key === "pincode" ? "PINCODE" : key.toUpperCase()}<input required value={details[key]} onChange={(e) => setDetails({ ...details, [key]: e.target.value })} type={key === "email" ? "email" : key === "phone" || key === "pincode" ? "tel" : "text"} maxLength={key === "phone" ? 10 : undefined} /></label>)}
+            </div>
+            <div className="checkout-line-items">
+              <p>ORDER SUMMARY</p>
+              {cart.map(({ product, variant, quantity }) => <div key={`${product.id}-${variant.id}`}>
+                <span>{product.name} · {variant.label}<small>{formatPaymentAmount(variant.selling_price)} × {quantity}</small></span>
+                <strong>{formatPaymentAmount(variant.selling_price * quantity)}</strong>
+              </div>)}
+            </div>
+            <div className="payment-subtotal"><span>Payable amount</span><strong>{formatPaymentAmount(cartTotal)}</strong></div>
+            <button className="button-primary full-width payment-continue" type="submit" disabled={placingOrder || cart.length === 0}>{placingOrder ? "PREPARING PAYMENT…" : "CONTINUE TO PAYMENT"} <ArrowRight size={15} /></button>
+            <p className="payment-footnote">Amount is recalculated from current product prices. UPI payments remain pending until verified.</p>
+          </form>}
+          {checkoutStage === "payment" && upiPayment && <div className="payment-content">
+            <div className="payment-badges"><span>● UPI PAYMENT</span><span className={`payment-status-badge status-${paymentStatus}`}>● {paymentStatus === "paid" ? "SUCCESSFUL" : paymentStatus.toUpperCase()}</span></div>
+            <p className="payment-amount">{formatPaymentAmount(upiPayment.total)}</p>
+            <div className="payment-account">
+              <span>Account <strong>DrVeda</strong></span>
+              <span>UID <strong>{MERCHANT_UPI_ID}</strong></span>
+              <span>Ref <strong>{upiPayment.orderNumber}</strong></span>
+            </div>
+            <div className="payment-qr">{qrCode ? <img src={qrCode} alt={`Scannable UPI payment QR for order ${upiPayment.orderNumber}`} /> : <span>Preparing secure QR…</span>}</div>
+            <div className="payment-qr-actions">
+              <a className="qr-download" href={qrCode || undefined} download={`drveda-${upiPayment.orderNumber}-upi.png`} aria-disabled={!qrCode}><ArrowDownToLine size={14} /> SAVE QR CODE</a>
+              <button type="button" className={`copy-upi${upiCopied ? " copied" : ""}`} onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(MERCHANT_UPI_ID);
+                  setUpiCopied(true);
+                  window.setTimeout(() => setUpiCopied(false), 1800);
+                } catch { setError("Could not copy the UPI ID. Please copy it manually: " + MERCHANT_UPI_ID); }
+              }}>{upiCopied ? <Check size={13} /> : <Copy size={13} />}{upiCopied ? "COPIED" : "COPY UPI ID"}</button>
+            </div>
+            <section className="payment-instructions"><h3>HOW TO COMPLETE YOUR PAYMENT</h3><ol>
+              <li><span>1</span>Save or scan the QR code above.</li>
+              <li><span>2</span>Open PhonePe, Paytm, or another UPI app.</li>
+              <li><span>3</span>Scan the QR code or use the UPI ID.</li>
+              <li><span>4</span>Verify DrVeda and the exact amount.</li>
+              <li><span>5</span>Complete payment in your UPI app.</li>
+            </ol></section>
+            <div className="upi-options-heading">OR PAY DIRECTLY USING UPI</div>
+            <div className="upi-app-options">
+              {([
+                ["phonepe", "PhonePe", "Pay directly with PhonePe UPI", "Ph"],
+                ["paytm", "Paytm", "Pay directly with Paytm UPI", "Pay"],
+                ["other", "Other UPI Apps", "BHIM, GPay, WhatsApp, and more", "UPI"],
+              ] as const).map(([app, name, description, mark]) => <a className={`upi-app-card upi-${app}`} key={app} href={openUpiApp(app)}><span className="upi-app-icon">{app === "other" ? <Smartphone size={17} /> : mark}</span><span className="upi-app-copy"><strong>{name}</strong><small>{description}</small></span><ArrowRight size={15} /></a>)}
+            </div>
+            <p className="upi-app-note">Your order is <strong>pending</strong> until the incoming transfer is verified. Opening a UPI app does not confirm payment.</p>
+            {paymentNotice && <p className="payment-pending-notice" role="status">{paymentNotice}</p>}
+            <button className="payment-confirm-button" type="button" disabled={checkingPayment} onClick={checkPaymentStatus}>{checkingPayment ? "CHECKING PAYMENT…" : "I HAVE COMPLETED PAYMENT"}</button>
+            <a className="back-to-store" href="/track-your-order">TRACK ORDER STATUS</a>
+            <button className="back-to-store payment-close" type="button" onClick={() => setCheckoutOpen(false)}>BACK TO STORE</button>
+          </div>}
+        </section>
+      </div>}
     </>
   );
 }
