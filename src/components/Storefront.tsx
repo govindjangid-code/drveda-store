@@ -8,7 +8,7 @@ import { brandAssets, homepageProductOrder } from "@/data/brandAssets";
 import { fallbackProducts } from "@/data/catalog";
 import { createSupabaseBrowserClient } from "@/lib/supabase";
 import { CartLine, formatRupees, isPurchasable, isUuid, Product } from "@/lib/types";
-import { MERCHANT_UPI_ID } from "@/lib/payment";
+import { buildUpiPaymentLink, MERCHANT_UPI_ID } from "@/lib/payment";
 
 type CheckoutDetails = {
   name: string; email: string; phone: string; address: string; city: string; state: string; pincode: string;
@@ -321,15 +321,7 @@ export default function Storefront() {
       if (!response.ok) throw new Error(result.error || "Could not create your order.");
       const orderNumber = result.order.order_number as string;
       const total = Number(result.total);
-      const paymentParams = new URLSearchParams({
-        pa: MERCHANT_UPI_ID,
-        pn: "DrVeda",
-        am: total.toFixed(2),
-        cu: "INR",
-        tn: `DrVeda order ${orderNumber}`,
-        tr: orderNumber,
-      });
-      setUpiPayment({ orderNumber, total, paymentLink: `upi://pay?${paymentParams.toString()}` });
+      setUpiPayment({ orderNumber, total, paymentLink: buildUpiPaymentLink(total) });
       setCheckoutStage("payment");
       setPaymentNotice("");
       setPaymentStatus("pending");
@@ -351,9 +343,8 @@ export default function Storefront() {
 
   const openUpiApp = (app: "phonepe" | "paytm" | "other") => {
     if (!upiPayment) return "#";
-    const queryString = upiPayment.paymentLink.slice("upi://pay?".length);
-    if (app === "phonepe") return `phonepe://pay?${queryString}`;
-    if (app === "paytm") return `paytmmp://pay?${queryString}`;
+    // Use the standard UPI intent for every app. App-specific schemes differ
+    // across versions and can drop or reject the payment parameters.
     return upiPayment.paymentLink;
   };
 

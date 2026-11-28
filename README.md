@@ -51,7 +51,7 @@ The storefront intentionally shows no seeded drafts to customers. In `/admin`, i
 
 ## Direct UPI payments
 
-- Direct UPI uses `MERCHANT_UPI_ID` from `src/lib/payment.ts`. The QR code and app links include the server-calculated order amount and order reference.
+- Direct UPI uses `MERCHANT_UPI_ID` from `src/lib/payment.ts`. The QR code and app links include the server-calculated order amount and use the standard UPI intent for broad app compatibility.
 - Direct UPI orders remain payment-pending until the transfer is verified. Opening a UPI app or pressing the payment confirmation button never marks an order paid; reconcile transfers with the merchant payment account before updating order status.
 - `/api/checkout/order` obtains prices from Supabase; it never trusts browser-supplied prices.
 - Apply all Supabase migrations, including the latest UPI checkout migration, before accepting orders. Checkout tokens prevent duplicate orders on request retries. Inventory is not decremented.
