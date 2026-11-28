@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, ArrowRight, Check, ChevronLeft, ChevronRight, Copy, Heart, Menu, Minus, Play, Plus, Search, ShoppingBag, Smartphone, UserRound, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, Check, ChevronLeft, ChevronRight, Copy, Heart, Menu, Minus, Play, Plus, Search, ShoppingBag, UserRound, Volume2, VolumeX, X } from "lucide-react";
 import QRCode from "qrcode";
 import ProductArt from "@/components/ProductArt";
 import { brandAssets, homepageProductOrder } from "@/data/brandAssets";
@@ -341,13 +341,6 @@ export default function Storefront() {
     setCheckoutOpen(true);
   };
 
-  const openUpiApp = (app: "phonepe" | "paytm" | "other") => {
-    if (!upiPayment) return "#";
-    // Use the standard UPI intent for every app. App-specific schemes differ
-    // across versions and can drop or reject the payment parameters.
-    return upiPayment.paymentLink;
-  };
-
   async function checkPaymentStatus() {
     if (!upiPayment) return;
     setCheckingPayment(true);
@@ -524,15 +517,7 @@ export default function Storefront() {
               <li><span>4</span>Verify DrVeda and the exact amount.</li>
               <li><span>5</span>Complete payment in your UPI app.</li>
             </ol></section>
-            <div className="upi-options-heading">OR PAY DIRECTLY USING UPI</div>
-            <div className="upi-app-options">
-              {([
-                ["phonepe", "PhonePe", "Pay directly with PhonePe UPI", "Ph"],
-                ["paytm", "Paytm", "Pay directly with Paytm UPI", "Pay"],
-                ["other", "Other UPI Apps", "BHIM, GPay, WhatsApp, and more", "UPI"],
-              ] as const).map(([app, name, description, mark]) => <a className={`upi-app-card upi-${app}`} key={app} href={openUpiApp(app)}><span className="upi-app-icon">{app === "other" ? <Smartphone size={17} /> : mark}</span><span className="upi-app-copy"><strong>{name}</strong><small>{description}</small></span><ArrowRight size={15} /></a>)}
-            </div>
-            <p className="upi-app-note">Your order is <strong>pending</strong> until the incoming transfer is verified. Opening a UPI app does not confirm payment.</p>
+            <p className="upi-app-note">Pay by scanning the QR code or copying the UPI ID. Your order remains <strong>pending</strong> until the incoming transfer is verified.</p>
             {paymentNotice && <p className="payment-pending-notice" role="status">{paymentNotice}</p>}
             <button className="payment-confirm-button" type="button" disabled={checkingPayment} onClick={checkPaymentStatus}>{checkingPayment ? "CHECKING PAYMENT…" : "I HAVE COMPLETED PAYMENT"}</button>
             <a className="back-to-store" href="/track-your-order">TRACK ORDER STATUS</a>
